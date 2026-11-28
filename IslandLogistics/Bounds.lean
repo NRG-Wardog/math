@@ -12681,7 +12681,7 @@ theorem quiet_truck_load (w : World) (t : Nat)
   unfold load
   apply sumN_congr
   intro p hp
-  rw [quiet_cargo_iff w t p st quiet]
+  simp only [quiet_cargo_iff w t p st quiet]
 
 def groundRelocate (s : State) (t a : Nat) : State :=
   {s with truck := setAt s.truck t (.land a)}
@@ -12802,6 +12802,15 @@ theorem advance_ground_progress (w : World) (t a : Nat)
 def ActiveLoadStep (w : World) (active : Nat → Bool) (s u : State) (m h : Nat) : Prop :=
   ∃ act, LabelStep w s u act m h ∧ (∀ p t a, act = .load p t a → active p = true)
 
+theorem active_load_path_sound (w : World) (active : Nat → Bool)
+    {s u : State} {m h : Nat} (p : Path (ActiveLoadStep w active) s u m h) :
+    Path (Step w) s u m h := by
+  induction p with
+  | nil s => exact Path.nil _
+  | cons st rest ih =>
+    obtain ⟨act,lab,_⟩ := st
+    exact Path.cons (label_step_sound w lab) ih
+
 -- The currently delivered parcels have been frozen, and the world
 -- uses only usable multi-port ferries. The exact Python guard implies
 -- noBoard and noFit for the chosen ground truck. A quiet prefix keeps
@@ -12840,12 +12849,7 @@ theorem loaded_ground_truck_priority (w : World) (active : Nat → Bool) (t a p 
         by_cases h : truckActor act = some t
         · exact h
         · exact False.elim (quiet h)
-      have rest : Path (Step w) v u m h := by
-        induction tail with
-        | nil s => exact Path.nil _
-        | cons st tail it =>
-          obtain ⟨a,lab,_⟩ := st
-          exact Path.cons (label_step_sound w lab) it
+      have rest := active_load_path_sound w active tail
       cases lab with
       | drive q x y hq hr hv =>
         have eq : q=t := by simpa [truckActor] using he
@@ -12857,8 +12861,7 @@ theorem loaded_ground_truck_priority (w : World) (active : Nat → Bool) (t a p 
         have eq : q=t := by simpa [truckActor] using he
         subst q
         have ex : x=a := by rw [ht] at hq; simpa using hq.symm
-        subst x
-        have hz := noBoard f hr
+        have hz := noBoard f (by simpa only [ex] using hr)
         omega
       | disembark q f hq hv =>
         have eq : q=t := by simpa [truckActor] using he
