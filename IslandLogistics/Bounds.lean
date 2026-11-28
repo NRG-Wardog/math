@@ -12447,7 +12447,7 @@ theorem road_exit_step (r : PruneCollapse w) (side : Nat → Bool)
     roadExitPotential side p s ≤ erasedCost r act+roadExitPotential side p u := by
   by_cases erased : collapseErase r act = true
   · have hc := label_real_cost w st
-    have positive : 0 < actionRealCost act := by cases act <;> decide
+    have positive : 0 < actionRealCost act := by cases act <;> simp [actionRealCost]
     unfold roadExitPotential erasedCost
     rw [erased]
     simp only [if_true]
@@ -12554,13 +12554,13 @@ theorem ferry_exit_step (r : PruneCollapse w) (side : Nat → Bool) (f : Nat)
   by_cases sameSail : ∃ b, act = .sail f b
   · obtain ⟨b,rfl⟩ := sameSail
     cases st with
-    | sail g x hr hn hv =>
+    | sail hr hn hv =>
       have hcons : onFerryParcel s f p = true →
           side (physicalParcel s p) = side (s.ferry f) := by
         intro h; rw [aboard_parcel_position s p f h]
       have hphase := ferry_exit_phase_sail (side (physicalParcel s p))
-        (onFerryParcel s f p) (side (s.ferry f)) (side x) hcons
-      have ha : onFerryParcel {s with ferry := setAt s.ferry f x} f p = onFerryParcel s f p := rfl
+        (onFerryParcel s f p) (side (s.ferry f)) (side b) hcons
+      have ha : onFerryParcel {s with ferry := setAt s.ferry f b} f p = onFerryParcel s f p := rfl
       simp only [ferryExitPotential,erasedCost,collapseErase,fence.discard,if_true,actionRealCost,
         sail_physical_update,ha,setAt]
       cases hb : onFerryParcel s f p <;> simp [hb] at hphase ⊢ <;> exact hphase
@@ -12568,8 +12568,8 @@ theorem ferry_exit_step (r : PruneCollapse w) (side : Nat → Bool) (f : Nat)
       parcel_side_kept w side st p
         (by
           intro t a b he; subst act
-          cases st with
-          | drive q x y ht hr hv => exact fence.roads x y hr)
+          have hr : w.road a b := by cases st; assumption
+          exact fence.roads a b hr)
         (by
           intro g b he hb; subst act
           have hne : g ≠ f := by
