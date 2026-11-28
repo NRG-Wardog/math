@@ -12313,7 +12313,7 @@ theorem collapse_trace_replay (r : PruneCollapse w)
     have hc := label_real_cost w st
     cases hz : collapseErase r act
     · refine ⟨a+m',b+h',Path.cons (hs.2 hz) hp,?_⟩
-      simp only [collapseSaved,List.map_cons,List.sum_cons,hz,if_false,Nat.zero_add]
+      simp only [collapseSaved,List.map_cons,List.sum_cons,hz,Bool.false_eq_true,if_false,Nat.zero_add]
       unfold collapseSaved at he
       omega
     · rw [← hs.1 hz] at hp
@@ -12332,7 +12332,7 @@ theorem collapse_goal (r : PruneCollapse w) (s : State) (done : Goal w s) :
 theorem collapse_prefix_witness (r : PruneCollapse w)
     {s u : State} {A B : Nat → Nat} {xs : List EffectiveEvent} {m h pm ph : Nat}
     (tr : EffectiveTrace w s A u B xs m h) (v : CarrierInvariant w s) (done : Goal w u)
-    (prefix : Path (Step w) s (collapseState r s) pm ph)
+    (headPath : Path (Step w) s (collapseState r s) pm ph)
     (paid : pm+ph ≤ collapseSaved r xs) :
     ∃ target m' h', Goal w target ∧ Path (Step w) (collapseState r s) target m' h' ∧
       pm+ph+m'+h' ≤ m+h := by
