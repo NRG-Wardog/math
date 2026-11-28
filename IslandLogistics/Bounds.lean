@@ -12625,3 +12625,262 @@ theorem ferry_exit_paid (r : PruneCollapse w) (side : Nat → Bool) (f : Nat)
 #print axioms ferry_exit_paid
 
 end IslandLogistics
+
+
+namespace IslandLogistics
+
+-- Non-port loaded-truck priority: no action on another truck can
+-- touch cargo carried by the chosen truck or consume its capacity.
+def truckActor : ActionLabel → Option Nat
+  | .drive t _ _ | .board t _ _ | .disembark t _ => some t
+  | .load _ t _ | .unload _ t _ => some t
+  | .sail _ _ => none
+
+theorem quiet_truck_position (w : World) (t : Nat)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (quiet : truckActor act ≠ some t) :
+    u.truck t = s.truck t := by
+  cases st with
+  | drive q a b hq hr hv =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    simp [setAt,Ne.symm hn]
+  | board q f a hq hf hr room hv =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    simp [setAt,Ne.symm hn]
+  | disembark q f hq hv =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    simp [setAt,Ne.symm hn]
+  | sail => rfl
+  | load => rfl
+  | unload => rfl
+
+theorem quiet_cargo_iff (w : World) (t p : Nat)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (quiet : truckActor act ≠ some t) :
+    u.parcel p = .onTruck t ↔ s.parcel p = .onTruck t := by
+  cases st with
+  | drive => rfl
+  | board => rfl
+  | disembark => rfl
+  | sail => rfl
+  | load q v a hq hv room valid =>
+    have hn : v ≠ t := by simpa [truckActor] using quiet
+    by_cases he : p=q
+    · subst p; simp [setAt,hn,hq]
+    · simp [setAt,he]
+  | unload q v a hq hv valid =>
+    have hn : v ≠ t := by simpa [truckActor] using quiet
+    by_cases he : p=q
+    · subst p; simp [setAt,hn,hq]
+    · simp [setAt,he]
+
+theorem quiet_truck_load (w : World) (t : Nat)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (quiet : truckActor act ≠ some t) :
+    load w u t = load w s t := by
+  unfold load
+  apply sumN_congr
+  intro p hp
+  rw [quiet_cargo_iff w t p st quiet]
+
+def groundRelocate (s : State) (t a : Nat) : State :=
+  {s with truck := setAt s.truck t (.land a)}
+
+def cargoDrop (s : State) (p a : Nat) : State :=
+  {s with parcel := setAt s.parcel p (.ground a)}
+
+theorem quiet_relocate_step (w : World) (t a b : Nat)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (quiet : truckActor act ≠ some t)
+    (ht : s.truck t = .land a) :
+    Step w (groundRelocate s t b) (groundRelocate u t b) m h := by
+  cases st with
+  | drive q x y hq hr hv =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    have hq' : (groundRelocate s t b).truck q = .land x := by simp [groundRelocate,setAt,hn,hq]
+    have hs := Step.drive (w := w) (groundRelocate s t b) q x y hq' hr hv
+    have eq := freeze_setAt_swap s.truck t q (.land y) (.land b) hn
+    simpa only [groundRelocate,eq] using hs
+  | board q f x hq hf hr room hv =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    have hq' : (groundRelocate s t b).truck q = .land x := by simp [groundRelocate,setAt,hn,hq]
+    have hocc : occupancy w (groundRelocate s t b) f = occupancy w s f :=
+      ride_occ_replace_eq w s t f _ (by simp [ht])
+    have hs := Step.board (w := w) (groundRelocate s t b) q f x hq' hf hr
+      (by rw [hocc]; exact room) hv
+    have eq := freeze_setAt_swap s.truck t q (.onFerry f) (.land b) hn
+    simpa only [groundRelocate,eq] using hs
+  | disembark q f hq hv =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    have hq' : (groundRelocate s t b).truck q = .onFerry f := by simp [groundRelocate,setAt,hn,hq]
+    have hs := Step.disembark (w := w) (groundRelocate s t b) q f hq' hv
+    have eq := freeze_setAt_swap s.truck t q (.land (s.ferry f)) (.land b) hn
+    simpa only [groundRelocate,eq] using hs
+  | sail f x hr hn hv => exact Step.sail _ f x hr hn hv
+  | load p q x hp hq room hv =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    have hq' : (groundRelocate s t b).truck q = .land x := by simp [groundRelocate,setAt,hn,hq]
+    exact Step.load _ p q x hp hq' room hv
+  | unload p q x hp hq hv =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    have hq' : (groundRelocate s t b).truck q = .land x := by simp [groundRelocate,setAt,hn,hq]
+    exact Step.unload _ p q x hp hq' hv
+
+theorem cargo_drop_other_load (w : World) (s : State) (p t q a : Nat)
+    (hp : s.parcel p = .onTruck t) (hne : q ≠ t) :
+    load w (cargoDrop s p a) q = load w s q := by
+  unfold load
+  apply sumN_congr
+  intro v hv
+  by_cases he : v = p
+  · subst v; simp [cargoDrop,setAt,hp,Ne.symm hne]
+  · simp [cargoDrop,setAt,he]
+
+theorem quiet_drop_step (w : World) (t p a : Nat)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (quiet : truckActor act ≠ some t)
+    (hp : s.parcel p = .onTruck t) :
+    Step w (cargoDrop s p a) (cargoDrop u p a) m h := by
+  cases st with
+  | drive q x y hq hr hv => exact Step.drive _ q x y hq hr hv
+  | board q f x hq hf hr room hv => exact Step.board _ q f x hq hf hr room hv
+  | disembark q f hq hv => exact Step.disembark _ q f hq hv
+  | sail f x hr hn hv => exact Step.sail _ f x hr hn hv
+  | load v q x hv hq room valid =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    have hne : v ≠ p := by
+      intro he; subst v
+      rw [hp] at hv
+      cases hv
+    have hv' : (cargoDrop s p a).parcel v = .ground x := by simp [cargoDrop,setAt,hne,hv]
+    have hs := Step.load (w := w) (cargoDrop s p a) v q x hv' hq
+      (by rw [cargo_drop_other_load w s p t q a hp hn]; exact room) valid
+    have eq := freeze_setAt_swap s.parcel p v (.onTruck q) (.ground a) hne
+    simpa only [cargoDrop,eq] using hs
+  | unload v q x hv hq valid =>
+    have hn : q ≠ t := by simpa [truckActor] using quiet
+    have hne : v ≠ p := by
+      intro he; subst v
+      rw [hp] at hv
+      have eq : t=q := by simpa using hv
+      exact hn eq.symm
+    have hv' : (cargoDrop s p a).parcel v = .onTruck q := by simp [cargoDrop,setAt,hne,hv]
+    have hs := Step.unload (w := w) (cargoDrop s p a) v q x hv' hq valid
+    have eq := freeze_setAt_swap s.parcel p v (.ground x) (.ground a) hne
+    simpa only [cargoDrop,eq] using hs
+
+inductive GroundProgress (w : World) (t a : Nat) : State → State → Nat → Nat → Prop where
+  | drive (s : State) (b : Nat) : s.truck t = .land a → w.road a b →
+      t < w.trucks ∧ a < w.locations ∧ b < w.locations →
+      GroundProgress w t a s (groundRelocate s t b) 1 0
+  | unload (s : State) (p : Nat) : s.parcel p = .onTruck t → s.truck t = .land a →
+      p < w.parcels ∧ t < w.trucks ∧ a < w.locations →
+      GroundProgress w t a s (cargoDrop s p a) 0 1
+
+theorem ground_progress_step (w : World) (t a : Nat)
+    {s u : State} {m h : Nat} (st : GroundProgress w t a s u m h) : Step w s u m h := by
+  cases st with
+  | drive b ht hr hv => exact Step.drive s t a b ht hr hv
+  | unload p hp ht hv => exact Step.unload s p t a hp ht hv
+
+theorem advance_ground_progress (w : World) (t a : Nat)
+    {s u z : State} {act : ActionLabel} {m h x y : Nat}
+    (st : LabelStep w s u act m h) (quiet : truckActor act ≠ some t)
+    (progress : GroundProgress w t a u z x y) :
+    ∃ v, GroundProgress w t a s v x y ∧ Step w v z m h := by
+  cases progress with
+  | drive b ht hr hv =>
+    have hs : s.truck t = .land a := (quiet_truck_position w t st quiet).symm.trans ht
+    exact ⟨groundRelocate s t b,GroundProgress.drive s b hs hr hv,
+      quiet_relocate_step w t a b st quiet hs⟩
+  | unload p hp ht hv =>
+    have hs : s.truck t = .land a := (quiet_truck_position w t st quiet).symm.trans ht
+    have hp' := (quiet_cargo_iff w t p st quiet).mp hp
+    exact ⟨cargoDrop s p a,GroundProgress.unload s p hp' hs hv,
+      quiet_drop_step w t p a st quiet hp'⟩
+
+def ActiveLoadStep (w : World) (active : Nat → Bool) (s u : State) (m h : Nat) : Prop :=
+  ∃ act, LabelStep w s u act m h ∧ (∀ p t a, act = .load p t a → active p = true)
+
+-- The currently delivered parcels have been frozen, and the world
+-- uses only usable multi-port ferries. The exact Python guard implies
+-- noBoard and noFit for the chosen ground truck. A quiet prefix keeps
+-- the same cargo and remaining capacity, so these guards cannot decay.
+theorem loaded_ground_truck_priority (w : World) (active : Nat → Bool) (t a p : Nat)
+    {s u : State} {m h : Nat}
+    (path : Path (ActiveLoadStep w active) s u m h) (done : Goal w u)
+    (valid : p < w.parcels) (ht : s.truck t = .land a) (hp : s.parcel p = .onTruck t)
+    (noBoard : ∀ f, w.route f a → w.slots f = 0)
+    (noFit : ∀ q, q < w.parcels → active q = true → s.parcel q ≠ .onTruck t →
+      ¬ (load w s t+w.weight q ≤ w.capacity t)) :
+    ∃ z x y m' h', GroundProgress w t a s z x y ∧
+      Path (Step w) z u m' h' ∧ m=x+m' ∧ h=y+h' := by
+  induction path with
+  | nil s =>
+    have hg := done p valid
+    rw [hp] at hg
+    cases hg
+  | @cons s v u c d m h st tail ih =>
+    obtain ⟨act,lab,actives⟩ := st
+    by_cases quiet : truckActor act ≠ some t
+    · have ht' := (quiet_truck_position w t lab quiet).trans ht
+      have hp' := (quiet_cargo_iff w t p lab quiet).mpr hp
+      have hn : ∀ q, q < w.parcels → active q = true → v.parcel q ≠ .onTruck t →
+          ¬ (load w v t+w.weight q ≤ w.capacity t) := by
+        intro q hq ha hnot
+        have hsnot : s.parcel q ≠ .onTruck t := by
+          intro hc
+          exact hnot ((quiet_cargo_iff w t q lab quiet).mpr hc)
+        rw [quiet_truck_load w t lab quiet]
+        exact noFit q hq ha hsnot
+      obtain ⟨z,x,y,m',h',progress,rest,hm,hh⟩ := ih done ht' hp' hn
+      obtain ⟨z',prog',first⟩ := advance_ground_progress w t a lab quiet progress
+      exact ⟨z',x,y,c+m',d+h',prog',Path.cons first rest,by omega,by omega⟩
+    · have he : truckActor act = some t := by
+        by_cases h : truckActor act = some t
+        · exact h
+        · exact False.elim (quiet h)
+      have rest : Path (Step w) v u m h := by
+        induction tail with
+        | nil s => exact Path.nil _
+        | cons st tail it =>
+          obtain ⟨a,lab,_⟩ := st
+          exact Path.cons (label_step_sound w lab) it
+      cases lab with
+      | drive q x y hq hr hv =>
+        have eq : q=t := by simpa [truckActor] using he
+        subst q
+        have ex : x=a := by rw [ht] at hq; simpa using hq.symm
+        subst x
+        exact ⟨_,1,0,m,h,GroundProgress.drive s y ht hr hv,rest,rfl,rfl⟩
+      | board q f x hq hf hr room hv =>
+        have eq : q=t := by simpa [truckActor] using he
+        subst q
+        have ex : x=a := by rw [ht] at hq; simpa using hq.symm
+        subst x
+        have hz := noBoard f hr
+        omega
+      | disembark q f hq hv =>
+        have eq : q=t := by simpa [truckActor] using he
+        subst q
+        rw [ht] at hq
+        cases hq
+      | sail f b hr hn hv => simp [truckActor] at he
+      | load q v x hq hv room valid' =>
+        have eq : v=t := by simpa [truckActor] using he
+        subst v
+        have ha := actives q t x rfl
+        exact False.elim ((noFit q valid'.1 ha (by simp [hq])) room)
+      | unload q v x hq hv valid' =>
+        have eq : v=t := by simpa [truckActor] using he
+        subst v
+        have ex : x=a := by rw [ht] at hv; simpa using hv.symm
+        subst x
+        exact ⟨_,0,1,m,h,GroundProgress.unload s q hq ht valid',rest,rfl,rfl⟩
+
+#print axioms quiet_truck_load
+#print axioms quiet_relocate_step
+#print axioms quiet_drop_step
+#print axioms loaded_ground_truck_priority
+
+end IslandLogistics
