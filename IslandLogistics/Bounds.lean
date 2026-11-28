@@ -12332,7 +12332,7 @@ theorem collapse_goal (r : PruneCollapse w) (s : State) (done : Goal w s) :
 theorem collapse_prefix_witness (r : PruneCollapse w)
     {s u : State} {A B : Nat → Nat} {xs : List EffectiveEvent} {m h pm ph : Nat}
     (tr : EffectiveTrace w s A u B xs m h) (v : CarrierInvariant w s) (done : Goal w u)
-    (headPath : Path (Step w) s (collapseState r s) pm ph)
+    (_headPath : Path (Step w) s (collapseState r s) pm ph)
     (paid : pm+ph ≤ collapseSaved r xs) :
     ∃ target m' h', Goal w target ∧ Path (Step w) (collapseState r s) target m' h' ∧
       pm+ph+m'+h' ≤ m+h := by
@@ -12343,5 +12343,285 @@ theorem collapse_prefix_witness (r : PruneCollapse w)
 #print axioms collapse_trace_replay
 #print axioms collapse_goal
 #print axioms collapse_prefix_witness
+
+end IslandLogistics
+
+
+namespace IslandLogistics
+
+-- A potential charged only to erased actions, not to actions retained
+-- by the bridge retraction. This is the missing cost of its prefix.
+def erasedCost (r : PruneCollapse w) (act : ActionLabel) : Nat :=
+  if collapseErase r act then actionRealCost act else 0
+
+theorem erased_potential_trace (r : PruneCollapse w) (potential : State → Nat)
+    (localBound : ∀ {s u act m h}, LabelStep w s u act m h →
+      CarrierInvariant w s → potential s ≤ erasedCost r act + potential u)
+    {s u : State} {A B : Nat → Nat} {xs : List EffectiveEvent} {m h : Nat}
+    (tr : EffectiveTrace w s A u B xs m h) (v : CarrierInvariant w s) :
+    potential s ≤ collapseSaved r xs + potential u := by
+  induction tr with
+  | nil s A => simp [collapseSaved]
+  | @cons s t u A B act xs a b m h st tail ih =>
+    have hs := localBound st v
+    have ht := ih (step_carrier_invariant w (label_step_sound w st) v)
+    change potential s ≤ erasedCost r act + collapseSaved r xs + potential u
+    omega
+
+theorem aboard_parcel_position (s : State) (p f : Nat)
+    (aboard : onFerryParcel s f p = true) :
+    physicalParcel s p = s.ferry f := by
+  cases hp : s.parcel p with
+  | ground a => simp [onFerryParcel,hp] at aboard
+  | onTruck t =>
+    have ht : s.truck t = .onFerry f := by simpa [onFerryParcel,hp] using aboard
+    simp [physicalParcel,physicalTruck,hp,ht]
+
+-- Physical side changes can only occur on a carrying DRIVE or SAIL.
+-- This generic lemma is used for both kinds of true bridges.
+theorem parcel_side_kept (w : World) (side : Nat → Bool)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (p : Nat)
+    (roadSame : ∀ t a b, act = .drive t a b → side a = side b)
+    (sailSame : ∀ f b, act = .sail f b → onFerryParcel s f p = true →
+      side (s.ferry f) = side b) :
+    side (physicalParcel s p) = side (physicalParcel u p) := by
+  cases st with
+  | drive t a b ht hr hv =>
+    cases hp : s.parcel p with
+    | ground x => simp [physicalParcel,hp]
+    | onTruck q =>
+      by_cases he : q = t
+      · subst q; simp [physicalParcel,physicalTruck,hp,ht,setAt,roadSame t a b rfl]
+      · simp [physicalParcel,physicalTruck,hp,setAt,he]
+  | board t f a ht hf hr room hv =>
+    cases hp : s.parcel p with
+    | ground x => simp [physicalParcel,hp]
+    | onTruck q =>
+      by_cases he : q = t
+      · subst q; simp [physicalParcel,physicalTruck,hp,ht,hf,setAt]
+      · simp [physicalParcel,physicalTruck,hp,setAt,he]
+  | disembark t f ht hv =>
+    cases hp : s.parcel p with
+    | ground x => simp [physicalParcel,hp]
+    | onTruck q =>
+      by_cases he : q = t
+      · subst q; simp [physicalParcel,physicalTruck,hp,ht,setAt]
+      · simp [physicalParcel,physicalTruck,hp,setAt,he]
+  | sail f b hr hn hv =>
+    rw [sail_physical_update]
+    cases hb : onFerryParcel s f p
+    · simp [hb]
+    · simp only [hb,if_true]
+      rw [aboard_parcel_position s p f hb]
+      exact sailSame f b rfl hb
+  | load q t a hp ht room hv =>
+    by_cases he : p=q
+    · subst p; simp [physicalParcel,physicalTruck,hp,ht,setAt]
+    · simp [physicalParcel,physicalTruck,setAt,he]
+  | unload q t a hp ht hv =>
+    by_cases he : p=q
+    · subst p; simp [physicalParcel,physicalTruck,hp,ht,setAt]
+    · simp [physicalParcel,physicalTruck,setAt,he]
+
+theorem aboard_parcel_pos_slot (w : World) (s : State) (p f : Nat)
+    (hp : p < w.parcels) (v : CarrierInvariant w s)
+    (aboard : onFerryParcel s f p = true) : f < w.ferries ∧ 0 < w.slots f := by
+  cases h : s.parcel p with
+  | ground a => simp [onFerryParcel,h] at aboard
+  | onTruck t =>
+    have ht : s.truck t = .onFerry f := by simpa [onFerryParcel,h] using aboard
+    exact v.trucks t (v.parcels p hp t h) f ht
+
+structure RoadExitFence (w : World) (r : PruneCollapse w) (side : Nat → Bool) : Prop where
+  road : ∀ a b, w.road a b → side a ≠ side b → r.loc a = r.loc b
+  ferries : ∀ f a b, 0 < w.slots f → w.route f a → w.route f b → side a = side b
+
+def roadExitPotential (side : Nat → Bool) (p : Nat) (s : State) : Nat :=
+  if side (physicalParcel s p) then 1 else 0
+
+theorem road_exit_step (r : PruneCollapse w) (side : Nat → Bool)
+    (fence : RoadExitFence w r side) (p : Nat) (hp : p < w.parcels)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (v : CarrierInvariant w s) :
+    roadExitPotential side p s ≤ erasedCost r act+roadExitPotential side p u := by
+  by_cases erased : collapseErase r act = true
+  · have hc := label_real_cost w st
+    have positive : 0 < actionRealCost act := by cases act <;> decide
+    unfold roadExitPotential erasedCost
+    rw [erased]
+    simp only [if_true]
+    split <;> split <;> omega
+  · have hs := parcel_side_kept w side st p
+      (by
+        intro t a b he
+        subst act
+        have hr : w.road a b := by cases st; assumption
+        by_cases hsame : side a = side b
+        · exact hsame
+        · have hloc := fence.road a b hr hsame
+          simp [collapseErase,hloc] at erased)
+      (by
+        intro f b he hb
+        subst act
+        have hroute : w.route f b := by cases st; assumption
+        have hpos := aboard_parcel_pos_slot w s p f hp v hb
+        exact fence.ferries f (s.ferry f) b hpos.2 (v.ferries f hpos.1) hroute)
+    simp [roadExitPotential,hs,erasedCost,erased]
+
+theorem road_exit_paid (r : PruneCollapse w) (side : Nat → Bool)
+    (fence : RoadExitFence w r side) (p : Nat) (hp : p < w.parcels)
+    {s u : State} {A B : Nat → Nat} {xs : List EffectiveEvent} {m h : Nat}
+    (tr : EffectiveTrace w s A u B xs m h) (v : CarrierInvariant w s)
+    (start : side (physicalParcel s p) = true) (finish : side (physicalParcel u p) = false) :
+    1 ≤ collapseSaved r xs := by
+  have h := erased_potential_trace r (roadExitPotential side p)
+    (fun st v => road_exit_step r side fence p hp st v) tr v
+  simpa [roadExitPotential,start,finish] using h
+
+-- The bridge-ferry potential counts the exact unavoidable prefix cost:
+-- empty ferry on far bank: 3+1+3+1=8; at near bank: 1+3+1=5;
+-- already aboard near: 3+1=4; already aboard far: 1.
+def ferryExitPhase (inside aboard near : Bool) : Nat :=
+  if inside then (if aboard then 4 else if near then 5 else 8) else
+    (if aboard then 1 else 0)
+
+theorem ferry_exit_phase_sail (i b d d' : Bool) (consistent : b = true → i=d) :
+    ferryExitPhase i b d ≤ 3+ferryExitPhase (if b then d' else i) b d' := by
+  cases i <;> cases b <;> cases d <;> cases d' <;> simp_all [ferryExitPhase]
+
+theorem ferry_exit_phase_service (i b b' d : Bool)
+    (consistent : b = true → i=d) (consistent' : b' = true → i=d) :
+    ferryExitPhase i b d ≤ 1+ferryExitPhase i b' d := by
+  cases i <;> cases b <;> cases b' <;> cases d <;> simp_all [ferryExitPhase]
+
+structure FerryExitFence (w : World) (r : PruneCollapse w) (side : Nat → Bool) (f : Nat) : Prop where
+  discard : r.discard f = true
+  roads : ∀ a b, w.road a b → side a = side b
+  others : ∀ g a b, g ≠ f → 0 < w.slots g → w.route g a → w.route g b → side a = side b
+
+def ferryExitPotential (side : Nat → Bool) (p f : Nat) (s : State) : Nat :=
+  ferryExitPhase (side (physicalParcel s p)) (onFerryParcel s f p) (side (s.ferry f))
+
+def isFerryService (f : Nat) (act : ActionLabel) : Bool :=
+  match act with
+  | .board _ g _ | .disembark _ g => decide (g=f)
+  | _ => false
+
+theorem no_service_aboard_same (w : World) (f p : Nat)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (no : isFerryService f act = false) :
+    onFerryParcel s f p = onFerryParcel u f p := by
+  cases st with
+  | drive t a b ht hr hv =>
+    cases hp : s.parcel p with
+    | ground x => simp [onFerryParcel,hp]
+    | onTruck q =>
+      by_cases he : q=t
+      · subst q; simp [onFerryParcel,hp,ht,setAt]
+      · simp [onFerryParcel,hp,setAt,he]
+  | board t g a ht hf hr room hv =>
+    have hn : g ≠ f := by simpa [isFerryService] using no
+    cases hp : s.parcel p with
+    | ground x => simp [onFerryParcel,hp]
+    | onTruck q =>
+      by_cases he : q=t
+      · subst q; simp [onFerryParcel,hp,ht,setAt,hn]
+      · simp [onFerryParcel,hp,setAt,he]
+  | disembark t g ht hv =>
+    have hn : g ≠ f := by simpa [isFerryService] using no
+    cases hp : s.parcel p with
+    | ground x => simp [onFerryParcel,hp]
+    | onTruck q =>
+      by_cases he : q=t
+      · subst q; simp [onFerryParcel,hp,ht,setAt,hn]
+      · simp [onFerryParcel,hp,setAt,he]
+  | sail => rfl
+  | load q t a hp ht room hv =>
+    by_cases he : p=q
+    · subst p; simp [onFerryParcel,hp,ht,setAt]
+    · simp [onFerryParcel,setAt,he]
+  | unload q t a hp ht hv =>
+    by_cases he : p=q
+    · subst p; simp [onFerryParcel,hp,ht,setAt]
+    · simp [onFerryParcel,setAt,he]
+
+theorem ferry_exit_step (r : PruneCollapse w) (side : Nat → Bool) (f : Nat)
+    (fence : FerryExitFence w r side f) (p : Nat) (hp : p < w.parcels)
+    {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (v : CarrierInvariant w s) :
+    ferryExitPotential side p f s ≤ erasedCost r act+ferryExitPotential side p f u := by
+  by_cases sameSail : ∃ b, act = .sail f b
+  · obtain ⟨b,rfl⟩ := sameSail
+    cases st with
+    | sail g x hr hn hv =>
+      have hcons : onFerryParcel s f p = true →
+          side (physicalParcel s p) = side (s.ferry f) := by
+        intro h; rw [aboard_parcel_position s p f h]
+      have hphase := ferry_exit_phase_sail (side (physicalParcel s p))
+        (onFerryParcel s f p) (side (s.ferry f)) (side x) hcons
+      have ha : onFerryParcel {s with ferry := setAt s.ferry f x} f p = onFerryParcel s f p := rfl
+      simp only [ferryExitPotential,erasedCost,collapseErase,fence.discard,if_true,actionRealCost,
+        sail_physical_update,ha,setAt]
+      cases hb : onFerryParcel s f p <;> simp [hb] at hphase ⊢ <;> exact hphase
+  · have hs : side (physicalParcel s p) = side (physicalParcel u p) :=
+      parcel_side_kept w side st p
+        (by
+          intro t a b he; subst act
+          cases st with
+          | drive q x y ht hr hv => exact fence.roads x y hr)
+        (by
+          intro g b he hb; subst act
+          have hne : g ≠ f := by
+            intro hh; subst g; exact sameSail ⟨b,rfl⟩
+          have hroute : w.route g b := by cases st; assumption
+          have hpos := aboard_parcel_pos_slot w s p g hp v hb
+          exact fence.others g (s.ferry g) b hne hpos.2 (v.ferries g hpos.1) hroute)
+    have hport : u.ferry f = s.ferry f := by
+      cases st with
+      | sail g b hr hn hv =>
+        have hne : f ≠ g := by
+          intro he; subst g; exact sameSail ⟨b,rfl⟩
+        simp [setAt,hne]
+      | drive => rfl
+      | board => rfl
+      | disembark => rfl
+      | load => rfl
+      | unload => rfl
+    by_cases service : isFerryService f act = true
+    · have hc : erasedCost r act = 1 := by
+        cases act <;> simp [isFerryService] at service
+        · subst_vars; simp [erasedCost,collapseErase,fence.discard,actionRealCost]
+        · subst_vars; simp [erasedCost,collapseErase,fence.discard,actionRealCost]
+      have hcons : onFerryParcel s f p = true →
+          side (physicalParcel s p) = side (s.ferry f) := by
+        intro h; rw [aboard_parcel_position s p f h]
+      have hcons' : onFerryParcel u f p = true →
+          side (physicalParcel s p) = side (s.ferry f) := by
+        intro h; rw [hs,aboard_parcel_position u p f h,hport]
+      have hphase := ferry_exit_phase_service (side (physicalParcel s p))
+        (onFerryParcel s f p) (onFerryParcel u f p) (side (s.ferry f)) hcons hcons'
+      simpa only [ferryExitPotential,← hs,hport,hc] using hphase
+    · have no : isFerryService f act = false := by
+        cases h : isFerryService f act <;> simp_all
+      have ha := no_service_aboard_same w f p st no
+      simp [ferryExitPotential,hs,ha,hport]
+
+theorem ferry_exit_paid (r : PruneCollapse w) (side : Nat → Bool) (f : Nat)
+    (fence : FerryExitFence w r side f) (p : Nat) (hp : p < w.parcels)
+    {s u : State} {A B : Nat → Nat} {xs : List EffectiveEvent} {m h : Nat}
+    (tr : EffectiveTrace w s A u B xs m h) (v : CarrierInvariant w s)
+    (done : Goal w u) (outside : side (w.goal p) = false) :
+    ferryExitPotential side p f s ≤ collapseSaved r xs := by
+  have h := erased_potential_trace r (ferryExitPotential side p f)
+    (fun st v => ferry_exit_step r side f fence p hp st v) tr v
+  have hz : ferryExitPotential side p f u = 0 := by
+    simp [ferryExitPotential,ferryExitPhase,physicalParcel,onFerryParcel,done p hp,outside]
+  rw [hz,Nat.add_zero] at h
+  exact h
+
+#print axioms erased_potential_trace
+#print axioms road_exit_paid
+#print axioms ferry_exit_paid
 
 end IslandLogistics
