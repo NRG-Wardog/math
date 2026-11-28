@@ -12884,3 +12884,86 @@ theorem loaded_ground_truck_priority (w : World) (active : Nat → Bool) (t a p 
 #print axioms loaded_ground_truck_priority
 
 end IslandLogistics
+
+
+namespace IslandLogistics
+
+-- The induction is over the TRUE remaining cost, not the heuristic.
+-- A separate first-action witness for each actual branch is sufficient.
+theorem retained_path_sound {S : Type} {full kept : S → S → Nat → Nat → Prop}
+    (sound : ∀ {s t m h}, kept s t m h → full s t m h)
+    {s t : S} {m h : Nat} (p : Path kept s t m h) : Path full s t m h := by
+  induction p with
+  | nil s => exact Path.nil _
+  | cons st tail ih => exact Path.cons (sound st) ih
+
+theorem pruning_completion_preserves {S : Type}
+    (full kept : S → S → Nat → Nat → Prop) (goal domain : S → Prop)
+    (closed : ∀ {s t a b}, domain s → kept s t a b → domain t)
+    (positive : ∀ {s t a b}, kept s t a b → 0 < a+b)
+    (witness : ∀ {s u m h}, domain s → ¬ goal s → Path full s u m h → goal u →
+      ∃ t a b v c d, kept s t a b ∧ Path full t v c d ∧ goal v ∧ a+b+c+d ≤ m+h)
+    {s u : S} {m h : Nat} (p : Path full s u m h) (hs : domain s) (hg : goal u) :
+    ∃ v a b, Path kept s v a b ∧ goal v ∧ a+b ≤ m+h := by
+  have aux : ∀ n s u m h, m+h = n → Path full s u m h → domain s → goal u →
+      ∃ v a b, Path kept s v a b ∧ goal v ∧ a+b ≤ n := by
+    intro n
+    induction n using Nat.strongRecOn with
+    | ind n ih =>
+      intro s u m h he p hs hg
+      classical
+      by_cases already : goal s
+      · exact ⟨s,0,0,Path.nil s,already,by omega⟩
+      · obtain ⟨t,a,b,v,c,d,st,rest,hv,le⟩ := witness hs already p hg
+        have hp := positive st
+        have hlt : c+d < n := by omega
+        obtain ⟨z,x,y,suffix,hz,hcost⟩ := ih (c+d) hlt t v c d rfl rest (closed hs st) hv
+        exact ⟨z,a+x,b+y,Path.cons st suffix,hz,by omega⟩
+  exact aux (m+h) s u m h rfl p hs hg
+
+theorem pruning_optimum_preserves (w : World) (kept : State → State → Nat → Nat → Prop)
+    (domain : State → Prop)
+    (sound : ∀ {s t a b}, kept s t a b → Step w s t a b)
+    (closed : ∀ {s t a b}, domain s → kept s t a b → domain t)
+    (witness : ∀ {s u m h}, domain s → ¬ Goal w s → Path (Step w) s u m h → Goal w u →
+      ∃ t a b v c d, kept s t a b ∧ Path (Step w) t v c d ∧ Goal w v ∧ a+b+c+d ≤ m+h)
+    (s : State) (hs : domain s) (cost : Nat) (opt : OptimalCompletion w s cost) :
+    (∃ v a b, Path kept s v a b ∧ Goal w v ∧ a+b=cost) ∧
+      (∀ v a b, Path kept s v a b → Goal w v → cost ≤ a+b) := by
+  have positive : ∀ {s t a b}, kept s t a b → 0 < a+b := by
+    intro s t a b st
+    have h := sound st
+    cases h <;> omega
+  have lower : ∀ v a b, Path kept s v a b → Goal w v → cost ≤ a+b := by
+    intro v a b path goal
+    exact opt.2 v a b (retained_path_sound sound path) goal
+  obtain ⟨u,m,h,p,hg,hcost⟩ := opt.1
+  obtain ⟨v,a,b,path,done,le⟩ :=
+    pruning_completion_preserves (Step w) kept (Goal w) domain closed positive witness p hs hg
+  exact ⟨⟨v,a,b,path,done,by have hl := lower v a b path done; omega⟩,lower⟩
+
+-- If a retraction fixes the initial state and erases the first action,
+-- that action cannot begin any optimum. This covers the blocked
+-- work-free road-side rule without a new separate optimality axiom.
+theorem collapsed_first_not_optimal (r : PruneCollapse w)
+    {s t u : State} {act : ActionLabel} {a b m h : Nat}
+    (st : LabelStep w s t act a b) (rest : Path (Step w) t u m h)
+    (valid : CarrierInvariant w s) (done : Goal w u)
+    (fixed : collapseState r s = s) (erased : collapseErase r act = true)
+    (opt : OptimalCompletion w s (a+b+m+h)) : False := by
+  obtain ⟨tr⟩ := trace_from_path w rest
+  obtain ⟨B,xs,ev⟩ := effective_trace_exists w tr (physicalTruck t)
+  obtain ⟨x,y,p,hcost⟩ := collapse_trace_replay r ev
+    (step_carrier_invariant w (label_step_sound w st) valid)
+  have eq := (collapse_step r st valid).1 erased
+  rw [← eq,fixed] at p
+  have hg := collapse_goal r u done
+  have hb := opt.2 _ _ _ p hg
+  have hp : 0<a+b := by cases st <;> omega
+  omega
+
+#print axioms pruning_completion_preserves
+#print axioms pruning_optimum_preserves
+#print axioms collapsed_first_not_optimal
+
+end IslandLogistics
