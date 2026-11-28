@@ -12114,3 +12114,234 @@ theorem clip_path_equiv (w : World) {s u : State} {m h : Nat} :
 #print axioms clip_path_equiv
 
 end IslandLogistics
+
+
+namespace IslandLogistics
+
+-- A retraction of a work-free side of a true road/ferry bridge.
+-- Discarded ferries never need to be moved in the retracted plan.
+-- A discarded usable ferry has one projected landing point, even
+-- while a truck remains aboard. Already delivered parcels stay at
+-- their own goals; this avoids incorrectly moving a delivered parcel
+-- whose goal is in the collapsed region.
+structure PruneCollapse (w : World) where
+  loc : Nat → Nat
+  discard : Nat → Bool
+  landing : Nat → Nat
+  dock : Nat → Nat
+  active : Nat → Bool
+  locBound : ∀ a, a < w.locations → loc a < w.locations
+  road : ∀ a b, w.road a b → loc a ≠ loc b → w.road (loc a) (loc b)
+  keepPort : ∀ f a, discard f = false → 0 < w.slots f →
+    w.route f a → loc a = a
+  dropPort : ∀ f a, discard f = true → 0 < w.slots f →
+    w.route f a → loc a = landing f
+  goal : ∀ p, p < w.parcels → active p = true → loc (w.goal p) = w.goal p
+
+def collapseTruck (r : PruneCollapse w) : TruckPosition → TruckPosition
+  | .land a => .land (r.loc a)
+  | .onFerry f => if r.discard f then .land (r.landing f) else .onFerry f
+
+def collapseParcel (r : PruneCollapse w) (p : Nat) (v : ParcelPosition) : ParcelPosition :=
+  if r.active p then portRetParcel r.loc v else .ground (w.goal p)
+
+def collapseState (r : PruneCollapse w) (s : State) : State :=
+  ⟨fun t => collapseTruck r (s.truck t),
+   fun f => if r.discard f then r.dock f else s.ferry f,
+   fun p => collapseParcel r p (s.parcel p)⟩
+
+theorem collapse_truck_set (r : PruneCollapse w) (s : State) (t : Nat) (x : TruckPosition) :
+    collapseState r {s with truck := setAt s.truck t x} =
+      {collapseState r s with truck := setAt (collapseState r s).truck t (collapseTruck r x)} := by
+  simp only [collapseState,port_ret_map_setAt]
+
+theorem collapse_parcel_set (r : PruneCollapse w) (s : State) (p : Nat) (x : ParcelPosition) :
+    collapseState r {s with parcel := setAt s.parcel p x} =
+      {collapseState r s with parcel := setAt (collapseState r s).parcel p (collapseParcel r p x)} := by
+  simp only [collapseState,State.mk.injEq,true_and,and_true]
+  funext q
+  by_cases he : q = p <;> simp [setAt,he]
+
+theorem collapse_ferry_set (r : PruneCollapse w) (s : State) (f b : Nat) :
+    collapseState r {s with ferry := setAt s.ferry f b} =
+      {collapseState r s with ferry := setAt (collapseState r s).ferry f (if r.discard f then r.dock f else b)} := by
+  simp only [collapseState,State.mk.injEq,true_and,and_true]
+  funext g
+  by_cases he : g = f <;> simp [setAt,he]
+
+theorem collapse_load_le (r : PruneCollapse w) (s : State) (t : Nat) :
+    load w (collapseState r s) t ≤ load w s t := by
+  unfold load
+  apply sumN_mono
+  intro p hp
+  cases ha : r.active p <;> cases he : s.parcel p <;>
+    simp [collapseState,collapseParcel,portRetParcel,ha,he]
+
+theorem collapse_occ (r : PruneCollapse w) (s : State) (f : Nat) (hf : r.discard f = false) :
+    occupancy w (collapseState r s) f = occupancy w s f := by
+  unfold occupancy
+  apply sumN_congr
+  intro t ht
+  cases h : s.truck t with
+  | land a => simp [collapseState,collapseTruck,h]
+  | onFerry g =>
+    by_cases eq : g = f
+    · subst g; simp [collapseState,collapseTruck,h,hf]
+    · cases hg : r.discard g <;> simp [collapseState,collapseTruck,h,hg,eq]
+
+def collapseErase (r : PruneCollapse w) : ActionLabel → Bool
+  | .drive _ a b => decide (r.loc a = r.loc b)
+  | .board _ f _ | .disembark _ f | .sail f _ => r.discard f
+  | .load p _ _ | .unload p _ _ => !r.active p
+
+theorem collapse_step (r : PruneCollapse w) {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) (v : CarrierInvariant w s) :
+    (collapseErase r act = true → collapseState r s = collapseState r u) ∧
+    (collapseErase r act = false → Step w (collapseState r s) (collapseState r u) m h) := by
+  cases st with
+  | drive t a b ht hr hv =>
+    rw [collapse_truck_set]
+    constructor
+    · intro he
+      have heq : r.loc a = r.loc b := by simpa [collapseErase] using he
+      have hx : collapseTruck r (.land b) = (collapseState r s).truck t := by
+        simp [collapseState,collapseTruck,ht,heq]
+      rw [hx,setAt_current]
+    · intro he
+      have hn : r.loc a ≠ r.loc b := by simpa [collapseErase] using he
+      exact Step.drive _ t (r.loc a) (r.loc b)
+        (by simp [collapseState,collapseTruck,ht]) (r.road a b hr hn)
+        ⟨hv.1,r.locBound a hv.2.1,r.locBound b hv.2.2⟩
+  | board t f a ht hf hr room hv =>
+    rw [collapse_truck_set]
+    have pos : 0 < w.slots f := by omega
+    constructor
+    · intro he
+      have hd : r.discard f = true := he
+      have hx : collapseTruck r (.onFerry f) = (collapseState r s).truck t := by
+        simp [collapseState,collapseTruck,hd,ht,r.dropPort f a hd pos hr]
+      rw [hx,setAt_current]
+    · intro he
+      have hd : r.discard f = false := he
+      have hl := r.keepPort f a hd pos hr
+      simpa [collapseTruck,hd] using (Step.board (w := w) (collapseState r s) t f a
+        (by simp [collapseState,collapseTruck,ht,hl])
+        (by simp [collapseState,hd,hf]) hr
+        (by rw [collapse_occ r s f hd]; exact room) hv)
+  | disembark t f ht hv =>
+    rw [collapse_truck_set]
+    have pos := (v.trucks t hv.1 f ht).2
+    have hr := v.ferries f hv.2
+    constructor
+    · intro he
+      have hd : r.discard f = true := he
+      have hx : collapseTruck r (.land (s.ferry f)) = (collapseState r s).truck t := by
+        simp [collapseState,collapseTruck,ht,hd,r.dropPort f (s.ferry f) hd pos hr]
+      rw [hx,setAt_current]
+    · intro he
+      have hd : r.discard f = false := he
+      have hl := r.keepPort f (s.ferry f) hd pos hr
+      have st := Step.disembark (w := w) (collapseState r s) t f
+        (by simp [collapseState,collapseTruck,ht,hd]) hv
+      simpa [collapseState,collapseTruck,hd,hl] using st
+  | sail f b hr hn hv =>
+    rw [collapse_ferry_set]
+    constructor
+    · intro he
+      have hd : r.discard f = true := he
+      have hx : (if r.discard f then r.dock f else b) = (collapseState r s).ferry f := by
+        simp [collapseState,hd]
+      rw [hx,setAt_current]
+    · intro he
+      have hd : r.discard f = false := he
+      simpa only [hd,if_false] using (Step.sail (w := w) (collapseState r s) f b hr
+        (by simpa [collapseState,hd] using hn) hv)
+  | load p t a hp ht room hv =>
+    rw [collapse_parcel_set]
+    constructor
+    · intro he
+      have ha : r.active p = false := by simpa [collapseErase] using he
+      have hx : collapseParcel r p (.onTruck t) = (collapseState r s).parcel p := by
+        simp [collapseState,collapseParcel,ha]
+      rw [hx,setAt_current]
+    · intro he
+      have ha : r.active p = true := by
+        cases hh : r.active p <;> simp [collapseErase,hh] at he ⊢
+      have hload := collapse_load_le r s t
+      simpa [collapseParcel,portRetParcel,ha] using
+        (Step.load (w := w) (collapseState r s) p t (r.loc a)
+        (by simp [collapseState,collapseParcel,portRetParcel,ha,hp])
+        (by simp [collapseState,collapseTruck,ht]) (by omega)
+        ⟨hv.1,hv.2.1,r.locBound a hv.2.2⟩)
+  | unload p t a hp ht hv =>
+    rw [collapse_parcel_set]
+    constructor
+    · intro he
+      have ha : r.active p = false := by simpa [collapseErase] using he
+      have hx : collapseParcel r p (.ground a) = (collapseState r s).parcel p := by
+        simp [collapseState,collapseParcel,ha]
+      rw [hx,setAt_current]
+    · intro he
+      have ha : r.active p = true := by
+        cases hh : r.active p <;> simp [collapseErase,hh] at he ⊢
+      simpa [collapseParcel,portRetParcel,ha] using
+        (Step.unload (w := w) (collapseState r s) p t (r.loc a)
+        (by simp [collapseState,collapseParcel,portRetParcel,ha,hp])
+        (by simp [collapseState,collapseTruck,ht])
+        ⟨hv.1,hv.2.1,r.locBound a hv.2.2⟩)
+
+def actionRealCost (a : ActionLabel) : Nat :=
+  match a with | .sail _ _ => 3 | _ => 1
+
+theorem label_real_cost (w : World) {s u : State} {act : ActionLabel} {m h : Nat}
+    (st : LabelStep w s u act m h) : actionRealCost act = m+h := by
+  cases st <;> rfl
+
+def collapseSaved (r : PruneCollapse w) (xs : List EffectiveEvent) : Nat :=
+  (xs.map (fun e => if collapseErase r e.action then actionRealCost e.action else 0)).sum
+
+theorem collapse_trace_replay (r : PruneCollapse w)
+    {s u : State} {A B : Nat → Nat} {xs : List EffectiveEvent} {m h : Nat}
+    (tr : EffectiveTrace w s A u B xs m h) (v : CarrierInvariant w s) :
+    ∃ m' h', Path (Step w) (collapseState r s) (collapseState r u) m' h' ∧
+      m'+h'+collapseSaved r xs = m+h := by
+  induction tr with
+  | nil s A => exact ⟨0,0,Path.nil _,rfl⟩
+  | @cons s t u A B act xs a b m h st tail ih =>
+    obtain ⟨m',h',hp,he⟩ := ih (step_carrier_invariant w (label_step_sound w st) v)
+    have hs := collapse_step r st v
+    have hc := label_real_cost w st
+    cases hz : collapseErase r act
+    · refine ⟨a+m',b+h',Path.cons (hs.2 hz) hp,?_⟩
+      simp only [collapseSaved,List.map_cons,List.sum_cons,hz,if_false,Nat.zero_add]
+      unfold collapseSaved at he
+      omega
+    · rw [← hs.1 hz] at hp
+      refine ⟨m',h',hp,?_⟩
+      simp only [collapseSaved,List.map_cons,List.sum_cons,hz,if_true]
+      unfold collapseSaved at he
+      omega
+
+theorem collapse_goal (r : PruneCollapse w) (s : State) (done : Goal w s) :
+    Goal w (collapseState r s) := by
+  intro p hp
+  cases ha : r.active p <;> simp [collapseState,collapseParcel,ha,portRetParcel,done p hp,r.goal p hp]
+
+-- Any compulsory prefix to the collapsed initial state is safe once
+-- its cost is covered by erased events on every original goal path.
+theorem collapse_prefix_witness (r : PruneCollapse w)
+    {s u : State} {A B : Nat → Nat} {xs : List EffectiveEvent} {m h pm ph : Nat}
+    (tr : EffectiveTrace w s A u B xs m h) (v : CarrierInvariant w s) (done : Goal w u)
+    (prefix : Path (Step w) s (collapseState r s) pm ph)
+    (paid : pm+ph ≤ collapseSaved r xs) :
+    ∃ target m' h', Goal w target ∧ Path (Step w) (collapseState r s) target m' h' ∧
+      pm+ph+m'+h' ≤ m+h := by
+  obtain ⟨m',h',hp,he⟩ := collapse_trace_replay r tr v
+  exact ⟨collapseState r u,m',h',collapse_goal r u done,hp,by omega⟩
+
+#print axioms collapse_step
+#print axioms collapse_trace_replay
+#print axioms collapse_goal
+#print axioms collapse_prefix_witness
+
+end IslandLogistics
